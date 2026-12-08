@@ -84,24 +84,40 @@
     if (age < 365) return 45;
     return 30;
   }
+  // One rule per farm action: the first rule whose keywords match the protocol's
+  // category names the action, and the template names the capital, the protocol
+  // and the chain. The order is the decision: a lending market that also mentions
+  // yield is still a lending market, so its rule comes first.
+  var FARM_ACTIONS = [
+    { words: ['lend', 'cdp', 'collateral', 'uncollateralized'], template: 'Supply $CAPITAL of USDC to $NAME on $CHAIN and keep the position open.' },
+    { words: ['dex', 'yield', 'leveraged farm', 'liquidity manager'], template: "Provide $CAPITAL of liquidity to $NAME's main pool on $CHAIN and keep the position open." },
+    { words: ['bridge'], template: 'Bridge $CAPITAL of USDC to $CHAIN through $NAME and use the bridged funds in its app.' },
+    { words: ['staking', 'restak'], template: "Stake $CAPITAL of the chain's staking asset through $NAME and keep the receipt." },
+    { words: ['perpetual', 'derivative', 'basis trading'], template: 'Deposit $CAPITAL of USDC as margin on $NAME and open one small hedge.' },
+    { words: ['prediction'], template: 'Fund $CAPITAL and place one market position on $NAME.' },
+    { words: ['curator', 'allocator'], template: 'Deposit $CAPITAL into a $NAME vault on $CHAIN and keep the shares.' },
+    { words: ['stable'], template: 'Mint or deposit $CAPITAL of the stable asset through $NAME on $CHAIN.' },
+    { words: ['rwa'], template: "Mint $CAPITAL of the protocol's yield-bearing asset on $CHAIN and hold it." },
+    { words: ['insurance'], template: 'Buy $CAPITAL of cover from $NAME on $CHAIN and keep the policy.' },
+    { words: ['index'], template: 'Buy $CAPITAL of the $NAME index on $CHAIN and hold the basket.' },
+    { words: ['farm'], template: "Deposit $CAPITAL of USDC into $NAME's farm on $CHAIN and keep the position open." },
+    { words: ['governance'], template: 'Deposit $CAPITAL of USDC into $NAME on $CHAIN and vote once while the position is open.' },
+    { words: ['payment', 'card'], template: 'Move $CAPITAL of USDC through $NAME on $CHAIN and keep the account active.' }
+  ];
+  var FARM_ACTION_DEFAULT = 'Deposit $CAPITAL of USDC into $NAME on $CHAIN and keep the position open.';
+  function fillAction(template, p, capital, chain) {
+    var values = { CAPITAL: '$' + capital, NAME: p.name, CHAIN: chain };
+    return template.replace(/\$(CAPITAL|NAME|CHAIN)/g, function (match, key) { return values[key]; });
+  }
   function actionFor(p, capital, chain) {
-    var c = (p.category || '').toLowerCase();
-    var name = p.name;
-    if (c.indexOf('lend') >= 0 || c.indexOf('cdp') >= 0 || c.indexOf('collateral') >= 0 || c.indexOf('uncollateralized') >= 0) return 'Supply $' + capital + ' of USDC to ' + name + ' on ' + chain + ' and keep the position open.';
-    if (c.indexOf('dex') >= 0 || c.indexOf('yield') >= 0 || c.indexOf('leveraged farm') >= 0 || c.indexOf('liquidity manager') >= 0) return 'Provide $' + capital + ' of liquidity to ' + name + "'s main pool on " + chain + ' and keep the position open.';
-    if (c.indexOf('bridge') >= 0) return 'Bridge $' + capital + ' of USDC to ' + chain + ' through ' + name + ' and use the bridged funds in its app.';
-    if (c.indexOf('staking') >= 0 || c.indexOf('restak') >= 0) return "Stake $" + capital + " of the chain's staking asset through " + name + ' and keep the receipt.';
-    if (c.indexOf('perpetual') >= 0 || c.indexOf('derivative') >= 0 || c.indexOf('basis trading') >= 0) return 'Deposit $' + capital + ' of USDC as margin on ' + name + ' and open one small hedge.';
-    if (c.indexOf('prediction') >= 0) return 'Fund $' + capital + ' and place one market position on ' + name + '.';
-    if (c.indexOf('curator') >= 0 || c.indexOf('allocator') >= 0) return 'Deposit $' + capital + ' into a ' + name + ' vault on ' + chain + ' and keep the shares.';
-    if (c.indexOf('stable') >= 0) return 'Mint or deposit $' + capital + ' of the stable asset through ' + name + ' on ' + chain + '.';
-    if (c.indexOf('rwa') >= 0) return "Mint $" + capital + " of the protocol's yield-bearing asset on " + chain + ' and hold it.';
-    if (c.indexOf('insurance') >= 0) return 'Buy $' + capital + ' of cover from ' + name + ' on ' + chain + ' and keep the policy.';
-    if (c.indexOf('index') >= 0) return 'Buy $' + capital + ' of the ' + name + ' index on ' + chain + ' and hold the basket.';
-    if (c.indexOf('farm') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + "'s farm on " + chain + ' and keep the position open.';
-    if (c.indexOf('governance') >= 0) return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and vote once while the position is open.';
-    if (c.indexOf('payment') >= 0 || c.indexOf('card') >= 0) return 'Move $' + capital + ' of USDC through ' + name + ' on ' + chain + ' and keep the account active.';
-    return 'Deposit $' + capital + ' of USDC into ' + name + ' on ' + chain + ' and keep the position open.';
+    var category = (p.category || '').toLowerCase();
+    for (var i = 0; i < FARM_ACTIONS.length; i++) {
+      var rule = FARM_ACTIONS[i];
+      for (var j = 0; j < rule.words.length; j++) {
+        if (category.indexOf(rule.words[j]) >= 0) return fillAction(rule.template, p, capital, chain);
+      }
+    }
+    return fillAction(FARM_ACTION_DEFAULT, p, capital, chain);
   }
   function riskFor(p) {
     var bits = [];
@@ -175,31 +191,51 @@
       return item;
     });
   }
-  function filteredItems() {
+  // Each filter is one predicate over a ranked item; a row shows only when every
+  // predicate passes. The search text is matched against the same fields the
+  // table shows: name, slug, category and chains.
+  function rowPredicates() {
     var q = state.q.trim().toLowerCase();
-    return rankedRows().filter(function (item) {
+    var predicates = [];
+    if (state.category !== 'all') predicates.push(function (item) { return item.row.category === state.category; });
+    if (state.chain !== 'all') predicates.push(function (item) { return item.row.chains && item.row.chains.indexOf(state.chain) >= 0; });
+    if (state.minTvl) predicates.push(function (item) { return item.row.tvl_usd >= state.minTvl; });
+    if (state.growing) predicates.push(function (item) { return item.row.change_7d !== null && item.row.change_7d > 0; });
+    if (q) predicates.push(function (item) {
       var r = item.row;
-      if (state.category !== 'all' && r.category !== state.category) return false;
-      if (state.chain !== 'all' && (!r.chains || r.chains.indexOf(state.chain) < 0)) return false;
-      if (state.minTvl && r.tvl_usd < state.minTvl) return false;
-      if (state.growing && !(r.change_7d !== null && r.change_7d > 0)) return false;
-      if (!q) return true;
       var hay = [r.name, r.slug, r.category, (r.chains || []).join(' ')].join(' ').toLowerCase();
       return hay.indexOf(q) >= 0;
     });
+    return predicates;
+  }
+  function filteredItems() {
+    var predicates = rowPredicates();
+    return rankedRows().filter(function (item) {
+      for (var i = 0; i < predicates.length; i++) {
+        if (!predicates[i](item)) return false;
+      }
+      return true;
+    });
+  }
+  // The value one sort key reads off a ranked item; a missing figure sorts to the
+  // far end, so an unknown growth never outranks a measured one and an unknown
+  // age never outranks a dated one.
+  function sortValue(item, key) {
+    var r = item.row;
+    if (key === 'name') return r.name.toLowerCase();
+    if (key === 'tvl') return r.tvl_usd;
+    if (key === 'growth') return r.change_7d === null ? -Infinity : r.change_7d;
+    if (key === 'age') return r.age_days === null ? Infinity : r.age_days;
+    return item.implied;
   }
   function sortedItems(list) {
     var key = state.sort;
     return list.slice().sort(function (a, b) {
-      var ar = a.row, br = b.row, av, bv;
-      if (key === 'name') { av = ar.name.toLowerCase(); bv = br.name.toLowerCase(); }
-      else if (key === 'tvl') { av = ar.tvl_usd; bv = br.tvl_usd; }
-      else if (key === 'growth') { av = ar.change_7d === null ? -Infinity : ar.change_7d; bv = br.change_7d === null ? -Infinity : br.change_7d; }
-      else if (key === 'age') { av = ar.age_days === null ? Infinity : ar.age_days; bv = br.age_days === null ? Infinity : br.age_days; }
-      else { av = a.implied; bv = b.implied; }
+      var av = sortValue(a, key);
+      var bv = sortValue(b, key);
       if (av < bv) return -state.dir;
       if (av > bv) return state.dir;
-      return ar.slug < br.slug ? -1 : ar.slug > br.slug ? 1 : 0;
+      return a.row.slug < b.row.slug ? -1 : a.row.slug > b.row.slug ? 1 : 0;
     });
   }
 
@@ -296,6 +332,15 @@
     );
   }
 
+  // The protocol cell both tables share: the name, and the category with the
+  // chains it runs on, or a plain word when the snapshot names no chain.
+  function protocolCell(r) {
+    return el('td', null, el('div', { class: 'name' },
+      el('b', { text: r.name }),
+      el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') })
+    ));
+  }
+
   function boardTable() {
     var items = sortedItems(filteredItems());
     if (items.length === 0) {
@@ -318,10 +363,7 @@
         onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDetail(r.slug); } }
       },
         el('td', { class: 'num', text: String(item.displayRank) }),
-        el('td', null, el('div', { class: 'name' },
-          el('b', { text: r.name }),
-          el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') })
-        )),
+        protocolCell(r),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + growthClass, text: growth }),
         el('td', { class: 'num', text: fmtAge(r.age_days) }),
@@ -357,7 +399,7 @@
     DATA.live.forEach(function (r) {
       tbody.appendChild(el('tr', null,
         el('td', { class: 'num', text: 'live' }),
-        el('td', null, el('div', { class: 'name' }, el('b', { text: r.name }), el('span', { class: 'sub', text: (r.category || 'Other') + ' on ' + (r.chains && r.chains.length ? r.chains.slice(0, 2).join(', ') : 'an unnamed chain') }))),
+        protocolCell(r),
         el('td', { class: 'num', text: fmtUsd(r.tvl_usd) }),
         el('td', { class: 'num ' + (r.change_7d !== null && r.change_7d >= 0 ? 'pos' : 'neg'), text: fmtPct(r.change_7d) }),
         el('td', { class: 'num', text: fmtUsd(r.mcap_usd) }),
@@ -414,6 +456,11 @@
   var dialog = el('dialog', { class: 'detail', id: 'detail', 'aria-labelledby': 'detail-title' });
   dialog.addEventListener('close', function () { state.selected = null; writeHash(); });
 
+  // One section of the detail dialog: a heading and the body beneath it.
+  function detailSection(title, body) {
+    return el('section', { class: 'detail-section' }, el('h3', { text: title }), body);
+  }
+
   function openDetail(slug) {
     var row = DATA.rows.filter(function (r) { return r.slug === slug; })[0];
     if (!row) return;
@@ -444,19 +491,16 @@
       el('p', { class: 'sub', text: 'Model ' + DATA.model_version + ': the same function scores every protocol. The page recomputes this row as ' + fmtUsd(impliedOf(row, DATA.model, { gw: null, mr: null })) + (impliedOf(row, DATA.model, { gw: null, mr: null }) === row.implied_value_usd ? ', the same number board.json carries.' : ', which differs from the board: the data would be stale.') + ' This is an estimate, not a price.' })
     ));
     if (row.drivers && row.drivers.length) {
-      dialog.appendChild(el('section', { class: 'detail-section' },
-        el('h3', { text: 'Why this one' }),
+      dialog.appendChild(detailSection('Why this one',
         el('ul', { class: 'drivers' }, row.drivers.map(function (d) { return el('li', { text: d }); }))
       ));
     }
     if (row.risks && row.risks.length) {
-      dialog.appendChild(el('section', { class: 'detail-section' },
-        el('h3', { text: 'What could go wrong' }),
+      dialog.appendChild(detailSection('What could go wrong',
         el('ul', { class: 'risks' }, row.risks.map(function (d) { return el('li', { text: d }); }))
       ));
     }
-    dialog.appendChild(el('section', { class: 'detail-section' },
-      el('h3', { text: 'Farm plan' }),
+    dialog.appendChild(detailSection('Farm plan',
       el('ol', { class: 'steps' }, steps.map(function (s) {
         var at = s.indexOf(' Cost: ');
         var action = at >= 0 ? s.slice(0, at) : s;
